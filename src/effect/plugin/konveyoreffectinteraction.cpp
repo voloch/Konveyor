@@ -100,6 +100,9 @@ void KonveyorEffect::onInteractive(Layout::WindowId id, bool isMove, int phase)
 
 void KonveyorEffect::followFloatingWindow(Layout::WindowId id, KWin::Window *window, bool isMove, int phase)
 {
+    if (isMove && phase == interactivePhaseEnd) {
+        changeEngine().moveFloatingWindowToOutput(id, outputNameOf(window));
+    }
     if (phase == interactivePhaseEnd || (isMove && phase == interactivePhaseStep)) {
         changeEngine().setFloatingFrame(id, window->moveResizeGeometry());
     }
@@ -232,10 +235,15 @@ void KonveyorEffect::handleWindowResize(Layout::WindowId id, KWin::Window *windo
     }
     if (phase == interactivePhaseStart) {
         d->resizeOrigin = interactionPoint();
+        d->resizeByTouch = d->gestures.touchPointCount() > 0;
         changeEngine().beginResize(id, resizeEdgesFor(window->interactiveMoveResizeGravity()));
     } else if (phase == interactivePhaseStep) {
+        d->resizeByTouch = d->gestures.touchPointCount() > 0;
         changeEngine().updateResize(interactionPoint() - d->resizeOrigin);
     } else {
+        if (!d->resizeByTouch) {
+            changeEngine().updateResize(interactionPoint() - d->resizeOrigin);
+        }
         changeEngine().endResize();
     }
 }

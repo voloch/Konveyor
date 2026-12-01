@@ -17,8 +17,8 @@ from unittest import mock
 sys.dont_write_bytecode = True
 REPO = Path(__file__).resolve().parents[3]
 WIDGETS = REPO / "widgets"
-FAKED = ("/proc", "/sys")
-RECORDING_STUB = """#!/usr/bin/env python3
+FAKED = ("/proc", "/sys", "/run/udev")
+RECORDING_STUB = "#!" + sys.executable + """
 import json, os, sys
 with open(os.environ["STUB_LOG"], "a") as log:
     log.write(json.dumps([os.path.basename(sys.argv[0])] + sys.argv[1:]) + "\\n")
@@ -46,13 +46,14 @@ class FakeRoot:
 
     def patches(self):
         real_open, real_os_open, real_listdir, real_stat, real_glob = builtins.open, os.open, os.listdir, os.stat, glob.glob
-        real_exists = os.path.exists
+        real_exists, real_readlink = os.path.exists, os.readlink
         return [
             mock.patch("builtins.open", lambda path, *a, **k: real_open(self.map(path), *a, **k)),
             mock.patch("os.open", lambda path, *a, **k: real_os_open(self.map(path), *a, **k)),
             mock.patch("os.listdir", lambda path=".": real_listdir(self.map(path))),
             mock.patch("os.stat", lambda path, *a, **k: real_stat(self.map(path), *a, **k)),
             mock.patch("os.path.exists", lambda path: real_exists(self.map(path))),
+            mock.patch("os.readlink", lambda path, *a, **k: real_readlink(self.map(path), *a, **k)),
             mock.patch("glob.glob", lambda pattern, *a, **k: [self.unmap(p) for p in real_glob(self.map(pattern), *a, **k)]),
         ]
 
@@ -122,6 +123,8 @@ class CollectorTest(unittest.TestCase):
     def load(self, path, name, pynvml=None):
         self.start(mock.patch.dict(os.environ, self.environment, clear=True))
         self.start(mock.patch.dict(sys.modules, {"pynvml": pynvml}))
+        sys.modules.pop("sysmon_amdgpu", None)
+        sys.modules.pop("sysmon_intelgpu", None)
         for patch in self.fake.patches():
             self.start(patch)
         return load_script(path, name)

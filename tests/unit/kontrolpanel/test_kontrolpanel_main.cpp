@@ -9,6 +9,7 @@
 #include <QDBusReply>
 #include <QDBusServiceWatcher>
 #include <QSignalSpy>
+#include <QStandardPaths>
 #include <QTest>
 #include <QThread>
 
@@ -37,6 +38,17 @@ QtObject {
         function onToggleRequested() { service.setOpen(!service.isOpen) }
     }
     Component.onCompleted: config.tileSize = 64
+}
+)";
+
+const QByteArray quittingMain = R"(import QtQuick
+QtObject {
+    required property QtObject service
+    required property var config
+    property Connections hides: Connections {
+        target: service
+        function onHideRequested() { Qt.quit() }
+    }
 }
 )";
 
@@ -152,6 +164,32 @@ private Q_SLOTS:
         QVERIFY2(
             result.err.contains(QStringLiteral("could not register org.devl0rd.KontrolPanel on the session bus; is it already running?")),
             qPrintable(result.err));
+    }
+
+    void exitsWhenThereIsNoSessionBus()
+    {
+        QProcessEnvironment environment = m_session->environment();
+        environment.insert(QStringLiteral("DBUS_SESSION_BUS_ADDRESS"), QStringLiteral("unix:path=/nonexistent/konveyor-test-bus"));
+        const ProgramResult result = m_session->run(QStringLiteral(KONVEYOR_KONTROL_PANEL), {m_directory}, environment);
+        QCOMPARE(result.exitCode, 1);
+        QVERIFY2(
+            result.err.contains(QStringLiteral("could not register org.devl0rd.KontrolPanel on the session bus; is it already running?")),
+            qPrintable(result.err));
+    }
+
+    void exitsCleanlyWhenTheInterfaceQuits()
+    {
+        QVERIFY(writeFile(m_directory + QStringLiteral("/Main.qml"), quittingMain));
+        FakeKGlobalAccel kglobalaccel;
+        QVERIFY(kglobalaccel.start(m_session->address()));
+        start();
+        QDBusInterface panel(busName, QStringLiteral("/KontrolPanel"), busName, QDBusConnection::sessionBus());
+        QCOMPARE(panel.call(QStringLiteral("Hide")).type(), QDBusMessage::ReplyMessage);
+        QVERIFY(m_process->waitForFinished(15000));
+        QCOMPARE(m_process->exitStatus(), QProcess::NormalExit);
+        QCOMPARE(m_process->exitCode(), 0);
+        FakeKGlobalAccel::settle();
+        QVERIFY(!kglobalaccel.calls(QStringLiteral("doRegister")).isEmpty());
     }
 
     void brokenMainQmlExitsWithoutClaimingTheBusName()
@@ -521,7 +559,8 @@ private Q_SLOTS:
         QFETCH(QString, expectedColors);
         const QString configDirectory = m_session->dir(QStringLiteral("config"));
         QVERIFY(writeFile(configDirectory + QStringLiteral("/plasmarc"), QStringLiteral("[Theme]\nname=%1\n").arg(plasmaTheme).toUtf8()));
-        QFile applicationColors(QStringLiteral("/usr/share/color-schemes/%1.colors").arg(applicationScheme));
+        QFile applicationColors(
+            QStandardPaths::locate(QStandardPaths::GenericDataLocation, QStringLiteral("color-schemes/%1.colors").arg(applicationScheme)));
         QVERIFY(applicationColors.open(QIODevice::ReadOnly));
         QVERIFY(writeFile(configDirectory + QStringLiteral("/kdeglobals"), applicationColors.readAll()));
         QVERIFY(writeFile(configPath(), "[General]\nappsCategory=\n"));
@@ -675,8 +714,11 @@ private:
 
     void start() { start(m_session->environment()); }
 
-    void start(const QProcessEnvironment &environment)
+    void start(QProcessEnvironment environment)
     {
+        environment.remove(QStringLiteral("WAYLAND_DISPLAY"));
+        environment.remove(QStringLiteral("DISPLAY"));
+        environment.insert(QStringLiteral("QT_QPA_PLATFORM"), QStringLiteral("offscreen"));
         m_process = std::make_unique<QProcess>();
         m_process->setProcessEnvironment(environment);
         QDBusServiceWatcher watcher(busName, QDBusConnection::sessionBus(), QDBusServiceWatcher::WatchForRegistration);

@@ -51,6 +51,9 @@ cd Konveyor
 
 That's it. The installer grabs what it needs, builds Konveyor for your exact KWin and switches it on, usually without even logging out. It also installs the [Konveyor widgets](#widgets), swaps your application launcher for the Kontrol Panel and opens it on **Shortcuts** so you can see everything Konveyor does.
 
+> [!NOTE]
+> Using Nix? The flake at `github:DevL0rd/Konveyor` provides NixOS and Home Manager modules. See [NIX.md](NIX.md) for setup and options.
+
 > [!TIP]
 > Press <kbd>Meta</kbd> + <kbd>K</kbd> any time to open the Kontrol Panel on **Shortcuts**: every shortcut, searchable, with a live diagram of what each Konveyor action does. Its **Settings** button, or <kbd>Ctrl</kbd> + <kbd>,</kbd>, jumps straight to Konveyor's settings.
 
@@ -69,7 +72,7 @@ That's it. The installer grabs what it needs, builds Konveyor for your exact KWi
   </tr>
   <tr>
     <td>🧩 <b>Just the tiling</b></td>
-    <td>Run <code>./install.sh --no-widgets</code> to skip the widgets or remove them from an earlier install, or <code>./uninstall.sh --keep-widgets</code> to remove only the window manager. Without the widgets there is no Kontrol Panel service, so no <a href="#toggle">off switch</a> or panel swap either.</td>
+    <td>Run <code>./install.sh --no-widgets</code> to skip the other widgets or remove them from an earlier install; the Kontrol Panel stays installed, with its shortcuts, including the <a href="#toggle">off switch</a> (without the Konveyor panel widgets there is nothing to swap). Run <code>./uninstall.sh --keep-widgets</code> to remove only the window manager and, without widgets, the Kontrol Panel with it.</td>
   </tr>
   <tr>
     <td>📁 <b>Another location</b></td>
@@ -371,7 +374,7 @@ Every Konveyor setting lives in the Kontrol Panel. Press <kbd>Meta</kbd> + <kbd>
 <table>
   <tr>
     <td width="50%"><img alt="Layout settings" src="docs/media/settings-layout.png"><p align="center"><b>Layout</b> — gaps, column widths, where new windows land and which apps stay together</p></td>
-    <td width="50%"><img alt="Look settings" src="docs/media/settings-look.png"><p align="center"><b>Look</b> — focus ring, borders, tabs and corners</p></td>
+    <td width="50%"><img alt="Appearance settings" src="docs/media/settings-appearance.png"><p align="center"><b>Appearance</b> — focus ring, borders, animated styles, tabs and corners</p></td>
   </tr>
   <tr>
     <td><img alt="Motion settings" src="docs/media/settings-motion.png"><p align="center"><b>Motion</b> — shape every animation and watch it play</p></td>
@@ -482,7 +485,7 @@ journalctl --user -u konveyor-kontrol-panel
 Good to know:
 
 - **It lasts for the session.** The key never changes your Desktop Effects setting. `kwinrc` still lists Konveyor as enabled, so it is on again the next time KWin starts. The layout is kept inside the running KWin, so it survives off and on but not a KWin restart.
-- **It needs the Kontrol Panel service.** The widgets install provides it, so `./install.sh --no-widgets` takes the key away, and with it the panel swap.
+- **It needs the Kontrol Panel service.** Every install provides it, including `./install.sh --no-widgets`, where the key works but there are no Konveyor panel widgets to swap.
 - **It turns on only what Desktop Effects enables.** If you switched Konveyor off under **Desktop Effects**, the key has nothing to load.
 - **One press at a time.** A press that arrives while the last one is still being answered is ignored.
 
@@ -537,7 +540,7 @@ No. A single background service collects everything they show, and the dashboard
 <details>
 <summary><b>Can I keep my old application launcher?</b></summary>
 <br>
-Yes. Install with <code>./install.sh --no-widgets</code>, or put the launcher back from your panel's Add Widgets menu. The Kontrol Panel keeps <kbd>Meta</kbd> and <kbd>Alt</kbd> + <kbd>F1</kbd> either way; to hand them back, clear them for <b>Kontrol Panel</b> in System Settings → Keyboard → Shortcuts and set them on <b>Activate Application Launcher</b>. Uninstalling the widgets restores the launcher and its shortcuts.
+Yes. Install with <code>./install.sh --no-widgets</code>, which keeps your launcher in the panel and still installs the Kontrol Panel, or put the launcher back from your panel's Add Widgets menu. The Kontrol Panel keeps <kbd>Meta</kbd> and <kbd>Alt</kbd> + <kbd>F1</kbd> either way; to hand them back, clear them for <b>Kontrol Panel</b> in System Settings → Keyboard → Shortcuts and set them on <b>Activate Application Launcher</b>. Uninstalling the widgets restores the launcher and its shortcuts.
 </details>
 
 <details>

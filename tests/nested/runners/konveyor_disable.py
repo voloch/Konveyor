@@ -66,7 +66,8 @@ def arrange(checks):
 
 def reload_keeps_parked(checks):
     qdbus(*EFFECTS, "org.kde.kwin.Effects.unloadEffect", "konveyor_effect")
-    checks.expect(not wait_for(lambda: on_screen("C"), 3), f"C stays out of view while the effect is unloaded ({frame('C')})")
+    # Unloading clears the tiled state, and KWin confines a parked window when it answers that configure.
+    checks.expect(wait_for(lambda: on_screen("C"), 3), f"KWin brings C back within reach while the effect is unloaded ({frame('C')})")
     checks.equal(qdbus(*EFFECTS, "org.kde.kwin.Effects.loadEffect", "konveyor_effect"), "true", "the effect loads again")
     checks.expect(wait_for(lambda: set(TITLES) <= managed_now(), 60), "the reloaded effect manages the open windows")
     checks.expect(wait_for(lambda: layout() == BEFORE["layout"], 10), f"the layout is unchanged ({BEFORE['layout']} -> {layout()})")

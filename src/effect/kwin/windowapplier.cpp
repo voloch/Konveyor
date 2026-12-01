@@ -10,14 +10,17 @@
 #include <inputmethod.h>
 #include <main.h>
 #include <scene/borderradius.h>
-#include <wayland_server.h>
 #include <window.h>
 #include <workspace.h>
+
+#include <wayland_server.h>
 #include <xdgshellwindow.h>
 
 #include <QScopedValueRollback>
 
 #include <algorithm>
+#include <tuple>
+#include <utility>
 
 namespace Konveyor
 {
@@ -31,29 +34,70 @@ bool nearlyEqual(const QRectF &a, const QRectF &b)
     return close(a.x(), b.x()) && close(a.y(), b.y()) && close(a.width(), b.width()) && close(a.height(), b.height());
 }
 
+bool isSameSize(const QSizeF &a, const QSizeF &b)
+{
+    return std::abs(a.width() - b.width()) < 1.0 && std::abs(a.height() - b.height()) < 1.0;
+}
+
 bool isUserManipulated(KWin::Window *window)
 {
     return window->isInteractiveMove() || window->isInteractiveResize();
 }
 
-// KWin pulls a window back on screen whenever its client acknowledges a configure, unless this private flag is set. It is
-// otherwise only set during an interactive move, so a parked window has to borrow it. The friend function defined by the
-// explicit instantiation hands out the pointer to the private member. KWin exports no type information for
-// XdgToplevelWindow, so the window is looked up through its surface; X11 windows are not in waylandServer()->windows(), so the lookup is null and they are left alone.
-using UnrestrictedMember = bool KWin::XdgToplevelWindow::*;
+#ifdef KONVEYOR_KWIN_CONFINES_COMMITS
+using UnrestrictedFlag = bool KWin::XdgToplevelWindow::*;
 
-template<UnrestrictedMember Member> struct UnrestrictedAccess
+template<UnrestrictedFlag Flag> struct UnrestrictedFlagAccess
 {
-    friend UnrestrictedMember unrestrictedMember() { return Member; }
+    friend UnrestrictedFlag unrestrictedFlag() { return Flag; }
 };
 
-UnrestrictedMember unrestrictedMember();
-template struct UnrestrictedAccess<&KWin::XdgToplevelWindow::m_isUnrestricted>;
+UnrestrictedFlag unrestrictedFlag();
+template struct UnrestrictedFlagAccess<&KWin::XdgToplevelWindow::m_isUnrestricted>;
 
-void exemptFromConfinement(KWin::Window *window, bool exempt)
+void setExemptFromConfinement(KWin::Window *window, bool exempt)
 {
     if (KWin::XdgToplevelWindow *toplevel = KWin::waylandServer()->findXdgToplevelWindow(window->surface())) {
-        toplevel->*unrestrictedMember() = exempt;
+        toplevel->*unrestrictedFlag() = exempt;
+    }
+}
+#else
+void setExemptFromConfinement(KWin::Window *, bool) { }
+#endif
+
+using NextStates = KWin::XdgToplevelInterface::States KWin::XdgToplevelWindow::*;
+using ConfigureScheduler = void (KWin::Window::*)();
+
+template<NextStates Flag> struct NextStatesAccess
+{
+    friend NextStates nextStates() { return Flag; }
+};
+
+template<ConfigureScheduler Function> struct ConfigureSchedulerAccess
+{
+    friend ConfigureScheduler configureScheduler() { return Function; }
+};
+
+NextStates nextStates();
+ConfigureScheduler configureScheduler();
+template struct NextStatesAccess<&KWin::XdgToplevelWindow::m_nextStates>;
+template struct ConfigureSchedulerAccess<&KWin::Window::doSetActive>;
+
+constexpr KWin::XdgToplevelInterface::States TiledEdges {KWin::XdgToplevelInterface::State::TiledLeft
+    | KWin::XdgToplevelInterface::State::TiledRight | KWin::XdgToplevelInterface::State::TiledTop
+    | KWin::XdgToplevelInterface::State::TiledBottom};
+
+void setTiledEdges(KWin::Window *window, bool tiled)
+{
+    KWin::XdgToplevelWindow *toplevel = KWin::waylandServer()->findXdgToplevelWindow(window->surface());
+    if (!toplevel) {
+        return;
+    }
+    KWin::XdgToplevelInterface::States &states = toplevel->*nextStates();
+    const KWin::XdgToplevelInterface::States wanted = tiled ? (states | TiledEdges) : (states & ~TiledEdges);
+    if (wanted != states) {
+        states = wanted;
+        (toplevel->*configureScheduler())();
     }
 }
 
@@ -67,7 +111,12 @@ WindowApplier::~WindowApplier()
 {
     for (const QPointer<KWin::Window> &window : std::as_const(m_parked)) {
         if (window) {
-            exemptFromConfinement(window, false);
+            setExemptFromConfinement(window, false);
+        }
+    }
+    for (const QPointer<KWin::Window> &window : std::as_const(m_tiledStates)) {
+        if (window) {
+            setTiledEdges(window, false);
         }
     }
 }
@@ -91,9 +140,16 @@ void WindowApplier::apply(const QList<Layout::WindowState> &states)
         const std::optional<QSizeF> requestedSize = previous != m_appliedFrames.constEnd() ? std::optional(previous->size()) : std::nullopt;
         if (!frame.isEmpty()) {
             m_appliedFrames.insert(state.id, frame);
+            QList<QSizeF> &inFlight = m_inFlightSizes[state.id];
+            if (!requestedSize || *requestedSize != frame.size()) {
+                inFlight.removeAll(frame.size());
+                inFlight.append(frame.size());
+            }
         }
         applySizingMode(window, state);
-        applyGeometry(window, frame, requestedSize, !state.isFloating, state.isForceResizable || window->isResizable(),
+        setTiledState(state.id, window, keepsTiledState(window, state, frame));
+        applyGeometry(window, frame, requestedSize, !state.isFloating,
+            state.isForceResizable || window->isResizable() || m_strictUntilSettled.contains(state.id),
             state.requestedSizingMode == Layout::WindowMode::Fullscreen);
         applyBorderRadius(window, state);
     }
@@ -119,6 +175,43 @@ void WindowApplier::restoreAppearance(Layout::WindowId id, KWin::Window *window)
     setParked(id, window, false);
 }
 
+bool WindowApplier::keepsTiledState(KWin::Window *window, const Layout::WindowState &state, const QRectF &frame)
+{
+    const bool tiled = !state.isFloating && state.requestedSizingMode != Layout::WindowMode::Fullscreen && !window->isRequestedFullScreen();
+    if (tiled && state.isForceResizable && !window->isResizable()) {
+        m_strictUntilSettled.insert(state.id);
+        return true;
+    }
+    if (m_strictUntilSettled.contains(state.id)) {
+        if (tiled && !isSameSize(window->frameGeometry().size(), frame.size())) {
+            return true;
+        }
+        m_strictUntilSettled.remove(state.id);
+    }
+    return tiled && window->isResizable();
+}
+
+void WindowApplier::setTiledState(Layout::WindowId id, KWin::Window *window, bool tiled)
+{
+    if (tiled) {
+        m_tiledStates.insert(id, window);
+    } else {
+        m_tiledStates.remove(id);
+    }
+    setTiledEdges(window, tiled);
+}
+
+bool WindowApplier::consumeInFlightSize(Layout::WindowId id, const QSizeF &size)
+{
+    QList<QSizeF> &inFlight = m_inFlightSizes[id];
+    const auto match = std::ranges::find_if(inFlight, [&size](const QSizeF &requested) { return isSameSize(requested, size); });
+    if (match == inFlight.end()) {
+        return false;
+    }
+    inFlight.erase(inFlight.begin(), match + 1);
+    return true;
+}
+
 bool WindowApplier::isApplying() const
 {
     return m_applying;
@@ -130,7 +223,7 @@ bool WindowApplier::isEchoOfAppliedSize(Layout::WindowId id, const QSizeF &size)
     if (applied == m_appliedFrames.constEnd()) {
         return false;
     }
-    return std::abs(applied->width() - size.width()) < 1.0 && std::abs(applied->height() - size.height()) < 1.0;
+    return isSameSize(applied->size(), size);
 }
 
 bool WindowApplier::isEchoOfAppliedFrame(Layout::WindowId id, const QRectF &frame) const
@@ -161,20 +254,28 @@ void WindowApplier::forget(Layout::WindowId id)
 {
     m_overriddenOpacity.remove(id);
     m_appliedFrames.remove(id);
+    m_inFlightSizes.remove(id);
+    m_strictUntilSettled.remove(id);
     m_loggedTargets.remove(id);
     if (const QPointer<KWin::Window> window = m_parked.take(id)) {
-        exemptFromConfinement(window, false);
+        setExemptFromConfinement(window, false);
+    }
+    if (const QPointer<KWin::Window> window = m_tiledStates.take(id)) {
+        setTiledEdges(window, false);
     }
 }
 
 void WindowApplier::setParked(Layout::WindowId id, KWin::Window *window, bool parked)
 {
-    if (parked) {
-        m_parked.insert(id, window);
-    } else if (!m_parked.remove(id)) {
+    if (parked == m_parked.contains(id)) {
         return;
     }
-    exemptFromConfinement(window, parked);
+    if (parked) {
+        m_parked.insert(id, window);
+    } else {
+        m_parked.remove(id);
+    }
+    setExemptFromConfinement(window, parked);
 }
 
 void WindowApplier::logTargetChange(KWin::Window *window, const Layout::WindowState &state)
@@ -253,7 +354,7 @@ void WindowApplier::applyGeometry(KWin::Window *window, const QRectF &frame, con
 
 void WindowApplier::applyBorderRadius(KWin::Window *window, const Layout::WindowState &state)
 {
-    const Config::CornerRadius &radius = state.cornerRadius;
+    const Config::CornerRadius radius = state.cornerRadius.value_or(Config::CornerRadius());
     const KWin::BorderRadius wanted = state.clipToGeometry
         ? KWin::BorderRadius(radius.topLeft, radius.topRight, radius.bottomRight, radius.bottomLeft)
         : window->isDecorated() ? KWin::BorderRadius::from(window->decoration()->borderRadius())
@@ -281,25 +382,36 @@ void WindowApplier::applySizingMode(KWin::Window *window, const Layout::WindowSt
     }
 }
 
+void WindowApplier::restack(const QList<Layout::WindowState> &states)
+{
+    const QScopedValueRollback guard(m_applying, true);
+    applyStacking(states);
+}
+
 void WindowApplier::applyStacking(const QList<Layout::WindowState> &states)
 {
     QList<const Layout::WindowState *> ordered;
     for (const Layout::WindowState &state : states) {
         ordered.append(&state);
     }
-    std::ranges::stable_sort(ordered, {}, &Layout::WindowState::stackingIndex);
+    std::ranges::stable_sort(ordered, [](const Layout::WindowState *a, const Layout::WindowState *b) {
+        return std::tie(a->output, a->workspace, a->stackingIndex) < std::tie(b->output, b->workspace, b->stackingIndex);
+    });
     qsizetype lowerGroupTop = -1;
     qsizetype currentGroupTop = -1;
-    std::optional<int> currentIndex;
+    const Layout::WindowState *previous = nullptr;
     for (const Layout::WindowState *state : ordered) {
         KWin::Window *window = m_windows.windowOf(state->id);
         if (!window) {
             continue;
         }
-        if (currentIndex != state->stackingIndex) {
+        if (!previous || previous->output != state->output || previous->workspace != state->workspace) {
+            lowerGroupTop = -1;
+            currentGroupTop = -1;
+        } else if (previous->stackingIndex != state->stackingIndex) {
             lowerGroupTop = std::max(lowerGroupTop, currentGroupTop);
-            currentIndex = state->stackingIndex;
         }
+        previous = state;
         if (KWin::workspace()->stackingOrder().indexOf(window) < lowerGroupTop) {
             KWin::workspace()->raiseWindow(window);
         }
