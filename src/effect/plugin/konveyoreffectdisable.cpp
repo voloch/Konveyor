@@ -6,6 +6,13 @@
 namespace Konveyor
 {
 
+namespace
+{
+
+constexpr std::chrono::milliseconds peekPollInterval {50};
+
+}
+
 void KonveyorEffect::disable()
 {
     if (d->disabling) {
@@ -15,6 +22,13 @@ void KonveyorEffect::disable()
     const auto self = std::ranges::find_if(loaded, [this](const QString &name) { return KWin::effects->findEffect(name) == this; });
     if (self == loaded.end()) {
         qCWarning(lcKonveyor) << "konveyor: cannot disable, this effect is not among the loaded effects";
+        return;
+    }
+    // While peeked aside, the layout follows the size the window was given there until it has slid back. Disabling stops
+    // flush(), so let the peek finish first.
+    if (d->peek) {
+        endPeek();
+        QTimer::singleShot(peekPollInterval, this, [this] { disable(); });
         return;
     }
     d->disabling = true;

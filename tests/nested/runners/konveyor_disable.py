@@ -8,7 +8,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "harness"))
 
 from checks import Checks, default_config, load_config
-from fakepointer import move
+from fakepointer import Held, move
+from keycodes import MODIFIER_CODES
 from kwinsession import (activate, active_title, for_window, frame, frames, intersects, konveyor, konveyor_action, konveyor_windows, managed_now,
                          open_client, qdbus, run_script, wait_for)
 
@@ -151,8 +152,38 @@ def minimized_window_is_plain_after_disable(checks):
     checks.equal(opacity("B"), 1.0, "B, minimized when Konveyor was turned off, is opaque again")
 
 
+def peeks():
+    with open(os.environ["KONVEYOR_KWIN_LOG"], errors="replace") as log:
+        return sum("konveyor: peeking at the desktop" in line for line in log)
+
+
+def disable_during_a_peek_puts_the_window_back(checks):
+    checks.equal(qdbus(*EFFECTS, "org.kde.kwin.Effects.loadEffect", "konveyor_effect"), "true", "the effect loads again")
+    checks.expect(wait_for(lambda: set(TITLES) <= managed_now(), 60), "the effect manages the open windows")
+    checks.expect(load_config(default_config() + "\nexperiments { peek-desktop { on; delay-ms 300; }; }\n"), "a config with desktop peek on loads")
+    checks.expect(activate("B"), "B is focused")
+    tiles = settled_frames()
+    tile = tiles["B"]
+    middle = tile[1] + tile[3] / 2
+    move(tile[0] + tile[2] / 2, middle)
+    meta, before = MODIFIER_CODES["Super"], peeks()
+    with Held() as held:
+        held.send((meta, 1))
+        checks.expect(wait_for(lambda: peeks() == before + 1, 5), "holding Meta starts a peek")
+        held.send(f"move:{max(BEFORE['screens'].values())[0] + 2}:{middle}")
+        checks.expect(wait_for(lambda: frame("B")[2] < tile[2] - 1, 5), f"B slides aside ({frame('B')} vs {tile})")
+        settled_frames()
+        result = disable_call()
+        checks.equal(result.returncode, 0, f"Disable is accepted ({(result.stdout + result.stderr).strip()})")
+        checks.expect(wait_for(lambda: not effect_loaded(), 10), "the effect unloads itself")
+        held.send((meta, 0))
+    checks.expect(wait_for(lambda: frame("B") == tile, 5), f"B is back on its tile ({frame('B')} vs {tile})")
+    checks.expect(wait_for(lambda: frame("C") == tiles["C"], 5), f"its neighbour C is back too ({frame('C')} vs {tiles['C']})")
+
+
 def main():
-    Checks().run(arrange, reload_keeps_parked, opacity_rule, disable, minimized_window_is_plain_after_disable)
+    Checks().run(arrange, reload_keeps_parked, opacity_rule, disable, minimized_window_is_plain_after_disable,
+                 disable_during_a_peek_puts_the_window_back)
 
 
 if __name__ == "__main__":
