@@ -485,7 +485,7 @@ journalctl --user -u konveyor-kontrol-panel
 Good to know:
 
 - **It lasts for the session.** The key never changes your Desktop Effects setting. `kwinrc` still lists Konveyor as enabled, so it is on again the next time KWin starts. The layout is kept inside the running KWin, so it survives off and on but not a KWin restart.
-- **It needs the Kontrol Panel service.** Every install provides it, including `./install.sh --no-widgets`, where the key works but there are no Konveyor panel widgets to swap.
+- **It needs the Kontrol Panel service.** Every `./install.sh` install provides it, including `--no-widgets`, where the key works but there are no Konveyor panel widgets to swap.
 - **It turns on only what Desktop Effects enables.** If you switched Konveyor off under **Desktop Effects**, the key has nothing to load.
 - **One press at a time.** A press that arrives while the last one is still being answered is ignored.
 
